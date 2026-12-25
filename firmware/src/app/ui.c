@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta). */
 /* FuMi-1 UI: the panel and the screen. Part of the unity build (after gfx.c and project.c); the host
  * simulator includes it too. The control map (docs/research/00-START-HERE.md):
  *
@@ -318,7 +319,11 @@ static void black_key(int b, int on)
         if (BLACK_ORN[b] < ORN_N)
             fm_ornament(BLACK_ORN[b], on);
     } else {
+#if BOARD_SMK37
+        fm_key_vel(FM_NWHITE + b, on, (int)fm1_in.key_vel[SMK_KEY_F3 + BLACK_K[b]]);
+#else
         fm_key(FM_NWHITE + b, on);
+#endif
     }
 }
 
@@ -329,8 +334,13 @@ static void input(void)
     ch = keys ^ ui.keys;
     ui.keys = keys;
     for (i = 0; i < FM_NWHITE; i++)                /* keys first: a glissando is the fastest thing here */
-        if (ch >> WHITE_K[i] & 1u)
+        if (ch >> WHITE_K[i] & 1u) {
+#if BOARD_SMK37
+            fm_key_vel((int)i, (int)(keys >> WHITE_K[i] & 1u), (int)fm1_in.key_vel[SMK_KEY_F3 + WHITE_K[i]]);
+#else
             fm_key((int)i, (int)(keys >> WHITE_K[i] & 1u));
+#endif
+        }
     for (i = 0; i < FM_NBLACK; i++)
         if (ch >> BLACK_K[i] & 1u)
             black_key((int)i, (int)(keys >> BLACK_K[i] & 1u));

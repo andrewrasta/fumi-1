@@ -1,8 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
-# Build OMNI on macOS (Felucca's build) (see BUILDING.md).
+# Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta).
+# Build FuMi-1 (see BUILDING.md and SMK37.md).
 #   ./build.sh [--release X.Y]
+#   BOARD=smk37 [MODEL=pro|elite|mke|all] ./build.sh
+#   ./build.sh smk37 [pro|elite|mke|all]
 #   JIELI_TOOLCHAIN  JieLi Linux toolchain (default: ~/.jieli/toolchain)
 #   AC79_SDK         JieLi AC79 SDK checkout (default: ~/fw-AC79_AIoT_SDK)
 set -e

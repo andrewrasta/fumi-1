@@ -1,0 +1,42 @@
+port:
+  copyright_header: "Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta)."
+  delivery: upstream_pr
+  branch: "smk37"
+  project_name: "FuMi-1"
+  keep_logo: true
+  package_stem: "fumi-1-smk37"
+  models: [pro, elite, mke]
+  data_family: "FUMI1"
+  untagged_data_ok: 0
+
+controls:
+  keys:
+    middle_27: fm1_keys
+    velocity: true
+    outer_10: extend_range
+  pads:
+    role: white_keys
+    velocity: true
+    colours: screen_palette
+    grid_order: reading_order_for_grids_keyboard_for_notes
+  faders:
+    banks: 4
+    soft_takeover: true
+    bank_a: ["P_LEVEL", "P_YOIN", "P_TRILL_RATE", "P_VIB_DEPTH"]
+    bank_b: ["P_LOWCUT", "P_HIGHCUT", "P_CHARACTER", "P_TRILL_VAR"]
+    bank_c: ["P_REVERB", "P_REV_SIZE", "P_DEPTH", "P_FINE"]
+    bank_d: ["P_BEND_DOWN", "P_BEND_TIME", "P_SLIDE_TIME", "P_LOOP_BPM"]
+  wheels:
+    pitch: pitch_bend
+    pitch_range_semitones: 2
+    mod: vibrato_and_cc1
+  knobs:
+    k1: master_volume
+    k2_k4: [SELECT, ALGORITHM, PRESETS]
+    k5_k8: [KNOB_1, KNOB_2, KNOB_3, KNOB_4]
+    screen_labels: k5_k8
+  buttons:
+    mapping: printed_label
+    knob_bank: view_cycle
+    fader_bank: cycle_fader_bank
+    arrows: page_prev_next

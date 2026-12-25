@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Boot, audio ISR and main loop adapted from Felucca's main.c / audio.c, Copyright (C) 2026
- * Leo Kuroshita (@kurogedelic), Hugelton Instruments. */
+ * Leo Kuroshita (@kurogedelic), Hugelton Instruments.
+ * Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta). */
 /* FuMi-1 on the FM-1 (from FoMni's, from X0X's): boot (WDT first, boot-loop guard, guards), LCD, input (TIMER5
  * 10 kHz), audio (ALNK0), USB; then the main loop: UI at ~60 frames/s, input polled in between. */
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
@@ -242,16 +243,229 @@ static void splash(void)
     lcd_sync();
 }
 
+#if BOARD_SMK37
+/* ------------------------------------------------------------ SMK-37 Pro --- */
+static const uint8_t SMK_FADER_MAP[4][4] = {
+    {P_LEVEL, P_YOIN, P_TRILL_RATE, P_VIB_DEPTH},
+    {P_LOWCUT, P_HIGHCUT, P_CHARACTER, P_TRILL_VAR},
+    {P_REVERB, P_REV_SIZE, P_DEPTH, P_FINE},
+    {P_BEND_DOWN, P_BEND_TIME, P_SLIDE_TIME, P_LOOP_BPM},
+};
+static const char *const SMK_FBANK_TITLE[4] = {"FADERS A", "FADERS B", "FADERS C", "FADERS D"};
+static const char *const SMK_FBANK_SUB[4] = {
+    "LVL/YOIN/TRL/VIB", "LCUT/HCUT/CHR/FL", "REV/SIZE/DEP/FIN", "BDN/BTM/SLD/BPM"
+};
+
+static void smk_pads(void)
+{
+    uint32_t w;
+    for (w = 0; w < SMK_NPAD; w++) {
+        uint32_t pad = SMK_PAD_OF_WHITE(w), k = WHITE_K[w];
+        if (!proj.leds) {
+            padled_set(pad, 0, 0, 0);
+        } else if ((smk_keys_lit >> k) & 1u) {
+            if (fm_key_level[w] > 0.15f)
+                padled_set(pad, 96, 28, 16);
+            else if (w == 5u)
+                padled_set(pad, 28, 20, 10);
+            else
+                padled_set(pad, 18, 13, 7);
+        } else if (TAN_CAP[w]) {
+            padled_set(pad, 8, 6, 3);
+        } else {
+            padled_set(pad, 2, 1, 0);
+        }
+    }
+    padled_flush();
+}
+
+static void smk_faders(void)
+{
+    static uint8_t last[4] = {0xFF, 0xFF, 0xFF, 0xFF}, latched, held;
+    uint32_t i, down = (fm1_in.buttons >> SMK_BTN_FADER_BANK) & 1u;
+    if (down && !held) {
+        smk_fbank = (uint8_t)((smk_fbank + 1u) & 3u);
+        for (i = 0; i < 4u; i++)
+            last[i] = 0xFF;
+        latched = 0;
+        say(SMK_FBANK_TITLE[smk_fbank], SMK_FBANK_SUB[smk_fbank]);
+        ui.act_t = plat_ms();
+    }
+    held = (uint8_t)down;
+    for (i = 0; i < 4u; i++) {
+        uint32_t v = fm1_in.fader[i], j;
+        int p = SMK_FADER_MAP[smk_fbank][i], span, cur_f, prev_f, now_f, val;
+        const fm_param_t *pi;
+        char t[16];
+        if (last[i] == 0xFF || fm1_in.frames < 200u) {
+            last[i] = (uint8_t)v;
+            continue;
+        }
+        if (v == last[i])
+            continue;
+        pi = fm_param_info(p);
+        span = (int)pi->hi - (int)pi->lo;
+        if (span <= 0) {
+            last[i] = (uint8_t)v;
+            continue;
+        }
+        cur_f = ((int)proj.par[p] - (int)pi->lo) * 127 / span;
+        prev_f = (int)last[i];
+        now_f = (int)v;
+        if (!(latched & (1u << i))) {
+            if ((prev_f <= cur_f && now_f >= cur_f) || (prev_f >= cur_f && now_f <= cur_f) ||
+                (now_f - cur_f >= -3 && now_f - cur_f <= 3))
+                latched |= (uint8_t)(1u << i);
+            else {
+                last[i] = (uint8_t)v;
+                continue;
+            }
+        }
+        last[i] = (uint8_t)v;
+        val = (int)pi->lo + (now_f * span + 63) / 127;
+        if (val != proj.par[p]) {
+            knob_set(p, val);
+            ui.act_t = plat_ms();
+            for (j = 0; j < 4u; j++)
+                if (VIEW_KNOB[ui.view][j] == p) {
+                    ui.touched = (int8_t)j;
+                    ui.touch_until = plat_ms() + 1200u;
+                }
+            fm_param_text(p, proj.par[p], t);
+            say(pi->name, t);
+        }
+    }
+}
+
+static void smk_wheels(void)
+{
+    enum { DEAD = 12, SPAN0 = 80, MOD_LO = 485, MOD_HI = 615 };
+    static int32_t pc, plo, phi, mlo, mhi, rest;
+    static int16_t last_bend = 0, last_mw = 0;
+    int32_t p = fm1_in.wheel[0], m = fm1_in.wheel[1], d, bend, mw;
+    if (fm1_in.frames < 300u)
+        return;
+    if (!pc) {
+        pc = p;
+        plo = p - SPAN0;
+        phi = p + SPAN0;
+        mlo = m < MOD_LO ? m : MOD_LO;
+        mhi = m > MOD_HI ? m : MOD_HI;
+    }
+    if (p < plo)
+        plo = p;
+    if (p > phi)
+        phi = p;
+    if (m < mlo)
+        mlo = m;
+    if (m > mhi)
+        mhi = m;
+    d = p - pc;
+    if (d > -DEAD && d < DEAD) {
+        bend = 0;
+        if (++rest > 200) {
+            pc += d > 0 ? 1 : d < 0 ? -1 : 0;
+            rest = 0;
+        }
+    } else {
+        rest = 0;
+        bend = d > 0 ? (d - DEAD) * 200 / (phi - pc - DEAD > 1 ? phi - pc - DEAD : 1)
+                     : (d + DEAD) * 200 / (pc - plo - DEAD > 1 ? pc - plo - DEAD : 1);
+        bend = clamp(bend, -200, 200);
+    }
+    mw = mhi - m <= DEAD ? 0 : (mhi - m - DEAD) * 127 / (mhi - mlo - DEAD > 1 ? mhi - mlo - DEAD : 1);
+    mw = clamp(mw, 0, 127);
+    if (bend != last_bend) {
+        last_bend = (int16_t)bend;
+        fm_wheel_cents = (float)bend;
+        if (proj.par[P_MIDI_OUT]) {
+            uint32_t pb14 = (uint32_t)clamp(8192 + bend * 8191 / 200, 0, 16383);
+            fm_midi_out(0xE0u, pb14 & 0x7Fu, (pb14 >> 7) & 0x7Fu);
+        }
+        ui.act_t = plat_ms();
+    }
+    if (mw != last_mw) {
+        last_mw = (int16_t)mw;
+        fm_mod_vib = (float)mw * (1.0f / 127.0f);
+        if (proj.par[P_MIDI_OUT])
+            fm_midi_out(0xB0u, 1u, (uint32_t)mw);
+        ui.act_t = plat_ms();
+    }
+}
+
+static void smk_arrows(void)
+{
+    static uint32_t prev;
+    uint32_t now = fm1_in.buttons & ((1u << SMK_BTN_KNOB_BANK) | (1u << SMK_BTN_LEFT) | (1u << SMK_BTN_RIGHT));
+    uint32_t pressed = now & ~prev, i, used = 0;
+    prev = now;
+    if (!pressed)
+        return;
+    for (i = 0; i < NB; i++)
+        used |= 1u << panel.btn[i];
+    pressed &= ~used;
+    if (pressed & (1u << SMK_BTN_KNOB_BANK)) {
+        set_view((ui.view + 1) % NVIEWS);
+        ui.act_t = plat_ms();
+    }
+    if (pressed & (1u << SMK_BTN_LEFT)) {
+        set_view((ui.view + NVIEWS - 1) % NVIEWS);
+        ui.act_t = plat_ms();
+    }
+    if (pressed & (1u << SMK_BTN_RIGHT)) {
+        set_view((ui.view + 1) % NVIEWS);
+        ui.act_t = plat_ms();
+    }
+}
+
+static void smk_extkeys(void)
+{
+    /* Outer 10 keys: keys 0..4 (C3..E3) and 32..36 (G#5..C6) extend the scale downward and upward */
+    static const int8_t REF_KEY[10] = {2, 18, 3, 19, 4, 22, 11, 23, 12, 13};
+    static const int16_t SHIFT_CENTS[10] = {-1200, -1200, -1200, -1200, -1200, 1200, 1200, 1200, 1200, 1200};
+    int32_t ev;
+    while ((ev = smk_extkey_take()) >= 0) {
+        uint32_t k = ((uint32_t)ev >> 8) & 0xFFu, vel = (uint32_t)ev & 0x7Fu;
+        uint32_t idx = k < SMK_KEY_F3 ? k : k >= 32u && k < FM1_NKEY ? 5u + (k - 32u) : 10u;
+        int rk;
+        if (idx >= 10u)
+            continue;
+        rk = REF_KEY[idx];
+        if (rk >= FM_NWHITE && proj.par[P_BLACK]) {
+            fm_ornament(BLACK_ORN[rk - FM_NWHITE], vel != 0);
+        } else if (vel) {
+            fm_note_vel(FM_NOTE_ID + 128 + (int)idx, 1, fm_key_cents(rk) + (float)SHIFT_CENTS[idx], (int)vel);
+        } else {
+            fm_note(FM_NOTE_ID + 128 + (int)idx, 0, 0.0f);
+        }
+        ui.act_t = plat_ms();
+    }
+}
+
+static void smk_frame(void)
+{
+    smk_extkeys();
+    smk_arrows();
+    smk_faders();
+    smk_wheels();
+    smk_pads();
+}
+#endif
+
 static void fm1_main(void)
 {
     int32_t knob = 512 * 16;
     uint32_t last_frame = 0;
     {
         uint32_t f = irq_save();
-        flash_ok = FL_FAR(fl_jedec_ram)() == 0x856014u;   /* the expected 1 MiB part, else RAM only */
+        flash_ok = FL_JEDEC_OK(FL_FAR(fl_jedec_ram)());   /* the expected 1 MiB part, else RAM only */
         irq_restore(f);
-        if (flash_ok)
+        if (flash_ok) {
+#if BOARD_SMK37
+            st_owner_check();
+#endif
             ota_boot_cleanup();
+        }
     }
     lcd_init();
     palette_set(1);
@@ -279,6 +493,10 @@ static void fm1_main(void)
     om_dbg.max_us = 0;
     fm1_input_init();
     fm1_adc_init();
+#if BOARD_SMK37
+    if (flash_ok)
+        smk_trim_load(fm1_xip_ptr(SMK_TRIM_FLASH));
+#endif
     panel_init();
     led_pos_init();
     fm_init();
@@ -296,10 +514,18 @@ static void fm1_main(void)
     fm1_guard_lock_top();
     fm1_irq_enable_all();
     fm1_delay_ms(30);
+#if BOARD_SMK37
+    if ((fm1_in.buttons & FM1_OCT_BOTH) == FM1_OCT_BOTH)
+#else
     if ((fm1_in.buttons & 3u) == 3u)
+#endif
         panel_setup();                              /* OCT- + OCT+ held at power-on */
     fm1_delay_ms(400);
     ui_init();
+#if BOARD_SMK37
+    if (st_owner_cleared)
+        ui_say("OLD DATA CLEARED", 0);
+#endif
 
     for (;;) {
         fm1_wdt_feed();
@@ -353,8 +579,15 @@ static void fm1_main(void)
             last_frame = fm1_ms;
             om_dbg.ui_frames++;
             ui_frame();
+#if BOARD_SMK37
+            smk_frame();
+#endif
         } else {
             ui_input_only();
+#if BOARD_SMK37
+            smk_extkeys();
+            smk_wheels();
+#endif
         }
     }
 }

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta). */
 /* FuMi-1: the instrument. A shigin conductor after the Suiko ST-50, on 6-operator FM (fm6_core.c).
  *
  *   Keys     white keys 0..15 = mi fa la ti do three times and a top mi (tuning.h); black keys 0..10 = the
@@ -58,6 +59,11 @@ enum { ORO_NONE, ORO_SHORT, ORO_MEDIUM, ORO_LONG };          /* P_TRILL_OROSHI: 
 void fm_init(void);
 void fm_set(int param, int value);
 void fm_key(int key, int on);                    /* a panel key, FM_NKEY ids */
+#if BOARD_SMK37
+void fm_key_vel(int key, int on, int vel);       /* SMK-37: panel key with velocity 1..127 */
+extern volatile float fm_wheel_cents;            /* SMK-37: pitch wheel bend, cents */
+extern volatile float fm_mod_vib;                /* SMK-37: mod wheel vibrato, 0..1 */
+#endif
 void fm_note(int id, int on, float cents);       /* any pitch (cents from A4): MIDI, the bench; id >= FM_NOTE_ID */
 void fm_note_vel(int id, int on, float cents, int vel);   /* the same with a velocity 1..127 (MIDI in, 1.0.7) */
 void fm_ornament(int orn, int on);               /* momentary techniques on the sounding notes */

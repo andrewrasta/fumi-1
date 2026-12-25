@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
-"""Build FuMi-1 (built on Felucca, as FoMni and X0X are): the app, the update loader and an installable .fwsc package.
+# Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta).
+"""Build FuMi-1 (on FoMni / Felucca's platform): the app, the update loader and an installable .fwsc package.
 
-  tools/build.py [--release X.Y[-suffix]]
+  tools/build.py [--release X.Y[-suffix]] [--board fm1|smk37] [--model pro|elite|mke|all]
 
 Outputs in build/: fumi.bin (app), loader/ota.bin (update loader, Felucca's, unchanged),
 fumi.fwsc (package). See BUILDING.md for the toolchain and the SDK.
+
+BOARD=smk37 (or --board smk37) builds for the M-Vave SMK-37 Pro: -DBOARD_SMK37=1 for the app and the
+loader, identity SMK-37 Pro_700 (release SMK-37 Pro_7XXYYZZ), the SMK flash layout and app slot
+(fm1pkg_make.py), the store owner family FUMI1 (FELUCCA_DATA_FAMILY, FELUCCA_DATA_UNTAGGED_OK=0), and the
+package build/fumi-1-smk37.fwsc (fumi-1-smk37-X.Y.fwsc for a release). The default stays the FM-1, unchanged.
+MODEL=elite / mke (or --model) with smk37: the same build under the SMK-37 Elite's or the MKE-P37's model
+name (identity SMK-37 Elite_700 / MKE-P37_700, the loader's and the update record's name too; -DSMK_MODEL),
+so M-Vave's updater still takes that unit's factory package; build/fumi-1-smk37-elite.fwsc, -mke.fwsc.
 
 The JieLi toolchain is Linux x86-64 only. JIELI_TOOLCHAIN points at it; on
 macOS (or with JIELI_DOCKER=1) each tool runs in a linux/amd64 container.
@@ -37,10 +46,10 @@ LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"    # the file name the SPL looks for
 DOCKER_IMAGE = os.environ.get("JIELI_DOCKER_IMAGE", "debian:bookworm-slim")
 CFLAGS = ["-Os", "-ffunction-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
-# the AC79's single-precision FPU (the SDK's own flags); no fused multiply-add, so the host
+# OMNI: the AC79's single-precision FPU (the SDK's own flags); no fused multiply-add, so the host
 # build (-ffp-contract=off) computes the same samples
 FPU = ["-mcpu=r3", "-mfprev1", "-ffp-contract=off"]
-# the instrument: a separate unit at -O2
+# the DSP: separate units at -O2
 O2_UNITS = ["dsp/fumi.c"]
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*\t(.*)$")
 
@@ -51,8 +60,13 @@ SDK_SHA256 = {
     "cfg/eq_cfg_hw.bin": "41167491bffed4651750719c973d2758adeb9021a5670d02d6a53c85ed80ea7d",
 }
 
-PRODUCT = "FM-1_700"                # package identity; release builds are FM-1_7XXYYZZ (see main)
-VERSION = None                      # FM_VERSION for release builds
+PRODUCT = "FM-1_700"                # package identity; release builds are FM-1_7XXYYZZ (see main; 7xx: free on awesome-fm-1)
+BOARD = "fm1"                       # fm1 (default) or smk37: BOARD env or --board
+BOARD_PREFIX = {"fm1": "FM-1_7", "smk37": "SMK-37 Pro_7"}   # identity of a release build: prefix + XXYYZZ
+BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}       # the FM-1 build gets no new flag (byte-identical)
+# smk37: the keyboard's model name (MODEL env or --model); one hardware, three names. pro adds no flag
+MODELS = {"pro": "SMK-37 Pro", "elite": "SMK-37 Elite", "mke": "MKE-P37"}
+VERSION = None                      # FUMI_VERSION for release builds (default: firmware/src/app/ui.c)
 
 
 def toolchain():
@@ -125,14 +139,18 @@ def tc_all(*cmds):
 
 
 def generate():
-    """generated headers: the font (Felucca's)"""
+    """generated headers: the font (Felucca's), the kanji bitmaps, the FM6 tables and the built-in patches"""
     GEN.mkdir(parents=True, exist_ok=True)
-    r = subprocess.run([sys.executable, str(SRC / "tools" / "gen_font.py"), str(GEN / "felucca_font.h")],
-                       capture_output=True, text=True)
-    sys.stdout.write(r.stdout)
-    if r.returncode:
-        sys.stderr.write(r.stderr)
-        raise SystemExit("build: gen_font.py failed")
+    tools = SRC / "tools"
+    for script, out in (("gen_font.py", GEN / "felucca_font.h"),
+                        ("gen_kanji.py", GEN / "fumi_kanji.h"),
+                        ("gen_fm6_tables.py", GEN / "fm6_tables.h"),
+                        ("fumi_patches.py", GEN / "fumi_patches.h")):
+        r = subprocess.run([sys.executable, str(tools / script), str(out)], capture_output=True, text=True)
+        sys.stdout.write(r.stdout)
+        if r.returncode:
+            sys.stderr.write(r.stderr)
+            raise SystemExit(f"build: {script} failed")
 
 
 # ---- update loader
@@ -169,7 +187,7 @@ def ldr_wrap(image):
 def build_loader():
     LDR.mkdir(parents=True, exist_ok=True)
     src = FW / "loader"
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src"]
+    flags = [*CFLAGS, *BOARD_DEFS[BOARD], "-Ifirmware/hal", "-Ifirmware/src"]
     tc_all(("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
            ("cc", *flags, "-c", src / "loader.c", "-o", LDR / "loader.o"))
     elf = LDR / "loader.elf"
@@ -198,14 +216,26 @@ def build_loader():
 # ---- app
 
 def build_app():
-    flags = [*CFLAGS, *FPU, "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
-    for flag in ("OM_CDC",):
-        v = os.environ.get(flag)    # unset: the default in firmware/src/main.c
-        if v in ("0", "1"):
-            flags.append(f"-D{flag}={v}")
+    flags = [*CFLAGS, *FPU, *BOARD_DEFS[BOARD], "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
+    v = os.environ.get("OM_CDC")    # unset: the default in firmware/src/main.c
+    if v in ("0", "1"):
+        flags.append(f"-DOM_CDC={v}")
     flags.append(f'-DFELUCCA_ID="{PRODUCT}"')
+    if BOARD == "smk37":            # SMK store owner (storage.c st_owner_check): FUMI1's own family, untagged data cleared
+        fam = os.environ.get("FELUCCA_DATA_FAMILY", "FUMI1")
+        if not re.fullmatch(r"[A-Z0-9]{1,7}", fam):
+            raise SystemExit("FELUCCA_DATA_FAMILY: 1..7 of A-Z 0-9")
+        untagged = os.environ.get("FELUCCA_DATA_UNTAGGED_OK", "0")
+        if untagged not in ("0", "1"):
+            raise SystemExit("FELUCCA_DATA_UNTAGGED_OK: 0 or 1")
+        flags += [f'-DFELUCCA_DATA_FAMILY="{fam}"', f"-DFELUCCA_DATA_UNTAGGED_OK={untagged}"]
+        baud = os.environ.get("OM_SMK_LCD_BAUD")    # (bring-up: the LCD's SPI divider, lcd.c LCD_BAUD; default 4)
+        if baud:
+            if not re.fullmatch(r"[0-8]", baud):
+                raise SystemExit("OM_SMK_LCD_BAUD: 0..8 (SPI clock = 60 MHz / (n + 1))")
+            flags.append(f"-DLCD_BAUD={baud}u")
     if VERSION:
-        flags.append(f'-DFM_VERSION="{VERSION}"')
+        flags.append(f'-DFUMI_VERSION="{VERSION}"')
     o2 = [f if f != "-Os" else "-O2" for f in flags]
     units = [("cc", "-c", FW / "crt0.S", "-o", OUT / "crt0.o"),
              ("cc", "-c", FW / "hal" / "fm1_vec.S", "-o", OUT / "fm1_vec.o"),
@@ -219,10 +249,15 @@ def build_app():
         objs.append(o)
     tc_all(*units)
     elf = OUT / "fumi.elf"
-    # unreferenced functions (each in its own section: -ffunction-sections) are dropped: the DSP keeps
-    # mono reference paths for the host tests that the firmware no longer calls
-    tc("pi32v2/bin/ld", "--gc-sections", "-e", "_start", "-T", FW / "app.ld", *objs, "-o", elf)
-    for sect in ("text.bin", "data.bin", "ramtext.bin"):
+    ld = FW / "app.ld"
+    if APP_SLOT != 0x8DFBC:          # another board's app slot (SMK-37 Pro): the same script, its XIP length
+        txt = ld.read_text()
+        if txt.count("LENGTH = 0x8DFBC") != 1:
+            raise SystemExit("app.ld: the XIP LENGTH line was not found")
+        ld = OUT / "app.ld"
+        ld.write_text(txt.replace("LENGTH = 0x8DFBC", f"LENGTH = {APP_SLOT:#X}".replace("0X", "0x")))
+    tc("pi32v2/bin/ld", "--gc-sections", "-e", "_start", "-T", ld, *objs, "-o", elf)
+    for sect in ("text.bin", "data.bin", "ramtext.bin", "c1text.bin"):
         (OUT / sect).unlink(missing_ok=True)
     *_, syms, dis, rt = tc_all(("common/bin/objcopy", "-O", "binary", "-j", ".text", elf, OUT / "text.bin"),
                                ("common/bin/objcopy", "-O", "binary", "-j", ".data", elf, OUT / "data.bin"),
@@ -235,7 +270,8 @@ def build_app():
     def symv(name):
         return int(re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M).group(1), 16)
     img = bytearray((OUT / "text.bin").read_bytes())
-    # .ram_text and .data follow .text at their load addresses; crt0 copies them by words
+    # .ram_text, .c1_text (the second core's loop) and .data follow .text at their load addresses, in
+    # that order; the start-up copies them by words
     for sect, lname in (("ramtext.bin", "_rt_load"), ("data.bin", "_data_load")):
         load = symv(lname)
         if load % 4:
@@ -273,7 +309,7 @@ def check(img, syms, dis, rt):
                 errors.append(f"reference to ROM address {val:#010x}")
     if len(img) > APP_SLOT:
         errors.append(f"image {len(img)} B exceeds the app slot")
-    # the FPU is single precision; a soft-double routine in the image means a double crept in
+    # OMNI: the FPU is single precision; a soft-double routine in the image means a double crept in
     soft = sorted(set(re.findall(r"\s(__(?:add|sub|mul|div|neg|cmp|eq|ne|lt|le|gt|ge|un|extendsf|truncdf|fixdf|fixunsdf|floatsidf|floatunsidf|floatdidf)\w*df\w*)$", syms, re.M)))
     if soft:
         errors.append(f"soft-double routines linked: {soft[:6]} (a double in the code)")
@@ -337,24 +373,40 @@ def mmio_check():
     return errors
 
 
-def main():
-    global PRODUCT, VERSION
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--release", metavar="X.Y[.Z]", help="release build: identity FM-1_8XXYYZZ, version string X.Y[.Z]")
-    ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
-    a = ap.parse_args()
-    name = "fumi.fwsc"
-    if a.release:
-        # identity FM-1_7 + major, minor, patch as two digits each (0.1 -> FM-1_7000100): FM-1 is the
-        # model the update tools match on; the number is ours (FoMni is 8xx, X0X and Felucca 9xx). Digits
-        # only after the underscore, as the tools parse it. Confirm 7xx against awesome-fm-1 before a release.
-        m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?(-[A-Za-z0-9]+)?", a.release)
+def build_one(board, model, release, sdk):
+    global PRODUCT, VERSION, BOARD, APP_SLOT, OUT, LDR, BOARD_DEFS, BOARD_PREFIX
+    BOARD = board
+    BOARD_PREFIX = {"fm1": "FM-1_7", "smk37": "SMK-37 Pro_7"}
+    BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}
+    VERSION = None
+    fm1pkg_make.set_board(BOARD)
+    APP_SLOT = fm1pkg_make.APP_SLOT
+    stem = "fumi" if BOARD == "fm1" else "fumi-1-" + BOARD
+    pkg_dir = SRC / "build"
+    OUT = pkg_dir
+    LDR = OUT / "loader"
+    if BOARD != "fm1":
+        OUT = pkg_dir / BOARD
+        LDR = OUT / "loader"
+    PRODUCT = fm1pkg_make.BOARDS[BOARD][2]
+    if model != "pro":              # another model name: identity, loader and update record (fm1_cc.h SMK_MODEL)
+        BOARD_DEFS[BOARD] = [*BOARD_DEFS[BOARD], f'-DSMK_MODEL="{MODELS[model]}"']
+        PRODUCT = PRODUCT.replace(MODELS["pro"], MODELS[model])
+        BOARD_PREFIX[BOARD] = BOARD_PREFIX[BOARD].replace(MODELS["pro"], MODELS[model])
+        stem += "-" + model
+        OUT = OUT.parent / f"{BOARD}-{model}"     # its own objects: the Pro build's stay as they are
+        LDR = OUT / "loader"
+    name = f"{stem}.fwsc"
+    if release:
+        # identity FM-1_7 + major, minor, patch as two digits each (0.1 -> FM-1_7000100; 7xx was free on
+        # awesome-fm-1). 12 of the 20 characters a package's identity holds; digits only after the underscore.
+        m = re.fullmatch(r"(\d{1,2})\.(\d{1,2})(?:\.(\d{1,2}))?(-[A-Za-z0-9]+)?", release)
         if not m:
-            raise SystemExit(f"--release {a.release}: use X.Y[.Z][-suffix], up to two digits each")
-        PRODUCT = "FM-1_7%02d%02d%02d" % (int(m[1]), int(m[2]), int(m[3] or 0))
-        VERSION = a.release.upper() if "BETA" in a.release.upper() else a.release.upper() + " BETA"
-        name = f"fumi-{a.release}.fwsc"
-    fm1pkg_make.SDK = a.sdk
+            raise SystemExit(f"--release {release}: use X.Y[.Z][-suffix], up to two digits each")
+        PRODUCT = BOARD_PREFIX[BOARD] + "%02d%02d%02d" % (int(m[1]), int(m[2]), int(m[3] or 0))
+        VERSION = release.upper()
+        name = f"{stem}-{release}.fwsc"
+    fm1pkg_make.SDK = sdk
     for rel, sha in SDK_SHA256.items():          # fail early without the SDK
         if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:
             print(f"warning: SDK {rel} differs from AC79NN_SDK_V1.2.1; the package will not match the reference")
@@ -376,10 +428,37 @@ def main():
     if errors:
         raise SystemExit("build: checks failed")
     pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY), ota, PRODUCT)
-    (OUT / name).write_bytes(pkg)
+    (pkg_dir / name).write_bytes(pkg)
     print(f"app      {OUT / 'fumi.bin'}  {len(img)} B")
     print(f"loader   {LDR / 'ota.bin'}  {len(ota)} B")
-    print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}")
+    print(f"package  {pkg_dir / name}  {len(pkg)} B, identity {PRODUCT}" + ("" if BOARD == "fm1" else f", board {BOARD}"))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pos", nargs="*", help="optional positional [board [model]]")
+    ap.add_argument("--release", metavar="X.Y[.Z]", help="release build: identity FM-1_7XXYYZZ, version string X.Y[.Z]")
+    ap.add_argument("--board", choices=sorted(BOARD_PREFIX), default=None,
+                    help="target board: fm1 (default) or smk37 (default: $BOARD, else fm1)")
+    ap.add_argument("--model", choices=[*sorted(MODELS), "all"], default=None,
+                    help="smk37: the model name, pro (default), elite, mke or all (default: $MODEL, else pro)")
+    ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
+    a = ap.parse_args()
+    pos_board = a.pos[0] if len(a.pos) >= 1 else None
+    pos_model = a.pos[1] if len(a.pos) >= 2 else None
+    if len(a.pos) > 2:
+        raise SystemExit("usage: tools/build.py [--release X.Y] [--board fm1|smk37] [--model pro|elite|mke|all]")
+    board = (a.board or pos_board or os.environ.get("BOARD") or "fm1").lower().replace("-", "")
+    if board not in BOARD_PREFIX:
+        raise SystemExit(f"BOARD={board}: use fm1 or smk37")
+    model = (a.model or pos_model or (os.environ.get("MODEL") if board == "smk37" else None) or "pro").lower()
+    if model == "all" and board == "smk37":
+        for m in ("pro", "elite", "mke"):
+            build_one(board, m, a.release, a.sdk)
+        return 0
+    if model not in MODELS or (model != "pro" and board != "smk37"):
+        raise SystemExit(f"MODEL={model}: pro, elite, mke or all, with BOARD=smk37")
+    build_one(board, model, a.release, a.sdk)
     return 0
 
 

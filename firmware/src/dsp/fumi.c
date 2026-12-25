@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta). */
 /* FuMi-1: the instrument (fumi.h). One compilation unit, -O2: the pitch core, the FM6 core, the reverb and
  * the output stage are included here. */
 #include "fumi.h"
@@ -125,6 +126,12 @@ static void post(uint32_t c, int a, int b, float f)
 }
 void fm_set(int p, int v) { post(C_SET, p, v, 0.0f); }
 void fm_key(int key, int on) { post(C_KEY, key, on, 0.0f); }
+#if BOARD_SMK37
+void fm_key_vel(int key, int on, int vel)
+{
+    post(C_KEY, key, on ? 1 | (vel < 1 ? 1 : vel > 127 ? 127 : vel) << 1 : 0, 0.0f);
+}
+#endif
 void fm_note(int id, int on, float cents) { post(C_NOTE, id, on ? 1 : 0, cents); }
 void fm_note_vel(int id, int on, float cents, int vel)   /* b: bit 0 on, bits 1.. the velocity (0 = as the accents say) */
 {
@@ -171,6 +178,10 @@ volatile float fm_peak;
 volatile uint8_t fm_nvoices;
 volatile char fm_patch_label[11];
 volatile uint8_t fm_patch_custom;
+#if BOARD_SMK37
+volatile float fm_wheel_cents;
+volatile float fm_mod_vib;
+#endif
 
 static int16_t par[P_NPARAMS];
 static tuning_t tun;
@@ -1269,6 +1280,15 @@ static void drain(void)
         case C_SET: apply(c.a, c.b); break;
         case C_KEY:
             if (c.a < FM_NKEY) {
+#if BOARD_SMK37
+                lp_record(C_KEY, c.a, c.b & 1);
+                if (c.b & 1) {
+                    float nu, cents = key_cents(c.a, &nu);
+                    note_on(c.a, cents, nu, orn[0][ORN_STRONG] ? 0 : (c.b >> 1));
+                } else {
+                    note_off(c.a);
+                }
+#else
                 lp_record(C_KEY, c.a, c.b);
                 if (c.b) {
                     float nu, cents = key_cents(c.a, &nu);
@@ -1276,6 +1296,7 @@ static void drain(void)
                 } else {
                     note_off(c.a);
                 }
+#endif
             }
             break;
         case C_NOTE:
@@ -1426,12 +1447,26 @@ static void controls_block(void)
     }
     b = bend_value(&bend, ms_count);
     lb = bend_value(&lp_bend, ms_count);
+#if BOARD_SMK37
+    fm_bend_cents = b + fm_wheel_cents;
+#else
     fm_bend_cents = b;
+#endif
     /* vibrato: a sine, its depth easing in and out over about 100 ms; the hands' notes and the loop's each theirs */
     vib_ph += vib_inc;
     if (vib_ph >= 1.0f)
         vib_ph -= 1.0f;
+#if BOARD_SMK37
+    {
+        float vt = (par[P_VIB_ON] || orn[0][ORN_VIB]) ? vib_depth : 0.0f;
+        float mw = fm_mod_vib * (vib_depth > 10.0f ? vib_depth : 25.0f);
+        if (mw > vt)
+            vt = mw;
+        vib_cur[0] += (vt - vib_cur[0]) * 0.03f;
+    }
+#else
     vib_cur[0] += (((par[P_VIB_ON] || orn[0][ORN_VIB]) ? vib_depth : 0.0f) - vib_cur[0]) * 0.03f;
+#endif
     vib_cur[1] += ((orn[1][ORN_VIB] ? vib_depth : 0.0f) - vib_cur[1]) * 0.03f;
     oshi_cur[0] += ((orn[0][ORN_OSHIDE] ? OSHIDE_CENTS : 0.0f) - oshi_cur[0]) * k_oshi;
     oshi_cur[1] += ((orn[1][ORN_OSHIDE] ? OSHIDE_CENTS : 0.0f) - oshi_cur[1]) * k_oshi;
@@ -1452,7 +1487,12 @@ static void controls_block(void)
         voice_t *v = &vc[i];
         if (!v->live)
             continue;
+#if BOARD_SMK37
+        smooth_set(&v->pitch, v->base + hand_shape(v) + (i == bend_voice ? b : 0.0f) + (i == lp_bend_voice ? lb : 0.0f) +
+                                  (group_of(v->id) == 0 ? fm_wheel_cents : 0.0f));
+#else
         smooth_set(&v->pitch, v->base + hand_shape(v) + (i == bend_voice ? b : 0.0f) + (i == lp_bend_voice ? lb : 0.0f));
+#endif
         v->age++;
     }
 }

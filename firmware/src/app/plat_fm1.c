@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: GPL-3.0-only */
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta). */
 /* FuMi-1 platform on the FM-1 (FoMni's): plat.h over Felucca's HAL, panel map, USB rings and storage.
  * Part of the unity build (omni.c), after the HAL, usb.c, storage.c and panel.c. */
 
@@ -25,6 +26,28 @@ int32_t plat_enc(int role)
 static volatile uint32_t master_q12 = 2048;
 uint32_t plat_master(void) { return master_q12; }
 
+#if BOARD_SMK37
+/* SMK-37 Pro LEDs (smk_input.h, lcd.c): button LEDs are on / off; the 16 RGB pads show the 16 white keys
+ * in FuMi-1's screen palette (main_fm1.c smk_pads). */
+static uint8_t smk_fbank;
+static uint32_t smk_keys_lit;
+static void led_pos_init(void) {}
+void plat_glow(int on) { (void)on; }
+void plat_play_red(int red) { (void)red; }
+void plat_leds(uint32_t buttons, uint32_t keys)
+{
+    uint8_t nl[SMK_NLED] = {0};
+    uint32_t i;
+    for (i = 0; i < NB; i++)
+        if (panel.btn[i] < FM1_NBTN && ((buttons >> i) & 1u))
+            nl[panel.btn[i]] = 1;
+    nl[SMK_BTN_KNOB_BANK] = (buttons >> B_HOME) & 1u;
+    nl[SMK_BTN_FADER_BANK] = smk_fbank != 0;
+    for (i = 0; i < SMK_NLED; i++)
+        fm1_led[i] = nl[i];
+    smk_keys_lit = keys;
+}
+#else
 /* LEDs: the picture is built off-line and copied one byte per column (Felucca: clearing
  * and relighting would let the 10 kHz scan catch the dark gap and flicker) */
 static uint8_t led_pos[FM1_NKEY];
@@ -70,6 +93,7 @@ void plat_leds(uint32_t buttons, uint32_t keys)
     }
     fm1_led_dim_div = glow_on ? GLOW_DIV : 0u;
 }
+#endif
 
 /* MIDI: Felucca's rings carry 4-byte USB-MIDI event packets, byte 0 = cable / CIN */
 int plat_midi_in(uint32_t *pkt)
@@ -92,7 +116,13 @@ int plat_store_save(uint32_t obj, const void *src, uint32_t len) { return flash_
  * the higher seq wins, the other if its payload fails its CRC. */
 #define LOOP_SECTORS 3u
 #define LOOP_TYPE 0x4C50u                               /* "LP": not an OBJ_* of storage.c */
+#if BOARD_SMK37
+/* SMK-37 Pro: 2 x 3 sectors in FL_DATA right after OBJ_PROJ (0x9D000) and OBJ_PANEL (0x9F000),
+ * below the store owner tag at 0xAF000 (storage.c st_owner_check clears 0x9D000..0xAEFFF). */
+static uint32_t loop_base(int copy) { return copy ? 0xA4000u : 0xA1000u; }
+#else
 static uint32_t loop_base(int copy) { return copy ? 0xD9000u : 0xD6000u; }
+#endif
 static int loop_head(int copy, st_hdr_t *h)
 {
     if (st_read(loop_base(copy), h, sizeof *h))
